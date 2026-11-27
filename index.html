@@ -28,13 +28,14 @@ button:focus-visible,.btn:focus-visible,input:focus-visible{outline:3px solid va
 .cam{position:relative;margin-top:12px;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:4/3;display:none}
 .cam.on{display:block}
 .cam video{width:100%;height:100%;object-fit:cover;display:block}
-.aim{position:absolute;left:8%;right:8%;top:30%;bottom:30%;border:3px solid var(--acc);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35);overflow:hidden}
+.aim{position:absolute;left:6%;right:6%;top:24%;bottom:24%;border:3px solid var(--acc);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35);overflow:hidden}
 .aim::after{content:'';position:absolute;left:4%;right:4%;top:8%;height:3px;border-radius:2px;background:#ff3b30;box-shadow:0 0 10px 2px rgba(255,59,48,.8);animation:scan 1.6s ease-in-out infinite alternate}
 @keyframes scan{to{top:88%}}
 @media(prefers-reduced-motion:reduce){.aim::after{animation-duration:4s}}
 .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
 .actions[hidden]{display:none}
 .tools button{min-height:40px;font-size:15px}
+.tools button[hidden]{display:none}
 .tools button.on{background:var(--acc);border-color:#111;color:#111}
 .result{margin-top:12px;border-radius:14px;padding:18px 16px;border:2px solid var(--line);background:var(--card);min-height:96px}
 .result .big{font-size:clamp(30px,9vw,40px);font-weight:800;line-height:1.05}
@@ -102,6 +103,7 @@ textarea{width:100%;min-height:160px;font:14px/1.4 system-ui,sans-serif;border:2
   </div>
   <ol id="items"></ol>
   <p class="empty" id="empty">Todavía no hay bultos en esta lista.</p>
+  <p class="msg" style="text-align:center;margin-top:28px">Versión 7</p>
 </div>
 
 <div class="modal" id="modal" hidden><div class="box" id="box"></div></div>
@@ -151,14 +153,19 @@ const showResult = (cls, big, sub) => {
   r.className = 'result ' + cls;
   r.innerHTML = '<div class="big">' + esc(big) + '</div><div class="sub">' + esc(sub) + '</div>';
 };
-const register = raw => {
+const register = (raw, manual) => {
   if (!String(raw).trim()) return;
   const p = parse(raw), now = Date.now();
   if (p.key === lastKey && now - lastAt < 3000) { lastAt = now; return; } // misma etiqueta todavía delante de la cámara
   lastKey = p.key; lastAt = now;
   const items = state.current.items;
   const idx = items.findIndex(i => i.key === p.key);
-  if (idx >= 0) {
+  // casi igual (un solo dígito distinto): casi seguro es el mismo bulto mal leído
+  const near = idx < 0 && !manual && /^\d+$/.test(p.key) ? items.findIndex(i => i.key.length === p.key.length && [...i.key].filter((c, j) => c !== p.key[j]).length === 1) : -1;
+  if (near >= 0) {
+    showResult('bad', 'YA ESTÁ (casi seguro)', 'Leí ' + p.key + ', casi igual al bulto ' + (near + 1) + ' (' + items[near].key + '). No lo conté. Si es otro, escribilo a mano.');
+    beep(220, 220, 3); vib([300, 100, 300, 100, 300]);
+  } else if (idx >= 0) {
     showResult('bad', 'YA ESTÁ', 'Es el bulto ' + (idx + 1) + ', contado a las ' + hhmm(items[idx].t) + ' · ' + p.info);
     beep(220, 220, 3); vib([300, 100, 300, 100, 300]);
   } else {
@@ -237,7 +244,7 @@ const openHist = () => {
 };
 $('histBtn').onclick = openHist;
 
-$('manual').onsubmit = e => { e.preventDefault(); initAudio(); lastKey = ''; register($('code').value); $('code').value = ''; };
+$('manual').onsubmit = e => { e.preventDefault(); initAudio(); lastKey = ''; register($('code').value, true); $('code').value = ''; };
 
 // --- lectores: se usan los dos, el nativo de Chrome y ZXing, solo con los formatos de etiquetas ---
 const WANT = ['code_128', 'qr_code', 'ean_13', 'ean_8', 'code_39', 'code_93', 'codabar', 'itf', 'upc_a', 'upc_e', 'data_matrix', 'pdf417', 'aztec'];
@@ -302,7 +309,10 @@ const pickNumber = text => {
     const joined = line.replace(/\s+/g, '');
     (joined.match(/\d{10,13}/g) || []).forEach(n => cands.push(n));
   }
-  if (!cands.length) return '';
+  // por OCR solo se aceptan números de envío (11 dígitos que empiezan con 4): evita contar el Pack ID o un 4 leído como 1
+  const ml = cands.filter(n => /^4\d{10}$/.test(n));
+  if (!ml.length) return '';
+  cands.length = 0; cands.push(...ml);
   const score = n => (n.length === 11 ? 4 : 0) + (n[0] === '4' ? 2 : 0) + cands.filter(c => c === n).length;
   return cands.sort((a, b) => score(b) - score(a))[0];
 };
@@ -319,6 +329,17 @@ const enhance = cv => {
   for (let i = 0; i < d.length; i += 4) { const g = d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11; d[i] = g; if (g < lo) lo = g; if (g > hi) hi = g; }
   const k = 255 / Math.max(1, hi - lo);
   for (let i = 0; i < d.length; i += 4) { const g = (d[i] - lo) * k; d[i] = d[i + 1] = d[i + 2] = g; }
+  // blanco y negro puro (umbral automático de Otsu): más contraste, el OCR confunde menos 4 con 1
+  const h = new Array(256).fill(0), tot = d.length / 4;
+  for (let i = 0; i < d.length; i += 4) h[d[i] | 0]++;
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * h[i];
+  let sB = 0, wB = 0, best = 0, th = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += h[t]; if (!wB) continue; const wF = tot - wB; if (!wF) break;
+    sB += t * h[t]; const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) ** 2;
+    if (v > best) { best = v; th = t; }
+  }
+  for (let i = 0; i < d.length; i += 4) { const g = d[i] > th ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = g; }
   ctx.putImageData(im, 0, 0); return cv;
 };
 
@@ -382,6 +403,7 @@ $('camBtn').onclick = async () => {
     const track = stream.getVideoTracks()[0];
     try { await track.applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch (e) {}
     await setZoom(zoomLevel);
+    try { const c = track.getCapabilities ? track.getCapabilities() : {}; $('torchBtn').hidden = !c.torch; } catch (e) { $('torchBtn').hidden = true; }
     v.srcObject = stream; await v.play();
     $('cam').classList.add('on'); $('camBtn').textContent = 'Cerrar cámara'; $('tools').hidden = false;
     timer = setInterval(async () => {
