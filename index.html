@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0e1116">
+<title>Conteo de bultos</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: herramienta de depósito, directa, se lee de un vistazo con guantes y apuro
+   IDEA: la etiqueta de envío — bordes negros gruesos, números grandes
+   PICTURE: el visor de cámara + el cartel de resultado NUEVO / YA ESTÁ
+   COLOUR and TYPE: blanco/negro, verde #00a05a nuevo, rojo #e6261f repetido, ámbar #ffb400 acento; Figtree
+   LAYOUT: una columna: contador, cámara, resultado, lista */
+:root{color-scheme:light dark;--bg:light-dark(#f4f4f1,#0e1116);--card:light-dark(#fff,#171b22);--ink:light-dark(#111,#f1f1ee);--mute:light-dark(#5b6068,#9aa1ab);--line:light-dark(#111,#3a414c);--ok:#00a05a;--bad:#e6261f;--acc:#ffb400}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:560px;margin:0 auto;padding:14px 14px 40px}
+button,.btn{font:700 16px Figtree,system-ui,sans-serif;min-height:48px;padding:0 16px;border:2px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button:focus-visible,.btn:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.primary{background:var(--acc);border-color:#111;color:#111}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border:2px solid var(--line);border-radius:14px;background:var(--card)}
+.lbl{color:var(--mute);font-size:14px;font-weight:500}
+.count{font-size:18px;font-weight:700;line-height:1}
+.count b{font-size:clamp(44px,14vw,60px);font-weight:800;margin-right:6px;font-variant-numeric:tabular-nums}
+.cam{position:relative;margin-top:12px;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:4/3;display:none}
+.cam.on{display:block}
+.cam video{width:100%;height:100%;object-fit:cover;display:block}
+.aim{position:absolute;left:8%;right:8%;top:30%;bottom:30%;border:3px solid var(--acc);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35)}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.result{margin-top:12px;border-radius:14px;padding:18px 16px;border:2px solid var(--line);background:var(--card);min-height:96px}
+.result .big{font-size:clamp(30px,9vw,40px);font-weight:800;line-height:1.05}
+.result .sub{font-size:16px;margin-top:4px;overflow-wrap:anywhere}
+.result.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+.result.bad{background:var(--bad);border-color:var(--bad);color:#fff;animation:shake .35s}
+@keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+@media(prefers-reduced-motion:reduce){.result.bad{animation:none}}
+form{display:flex;gap:8px;margin-top:12px}
+input[type=text]{flex:1;font:500 16px Figtree,system-ui,sans-serif;min-height:48px;padding:0 12px;border:2px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+.msg{color:var(--mute);font-size:14px;margin:8px 2px 0;min-height:1em}
+.lh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:22px 2px 8px;flex-wrap:wrap}
+.lh h2{font-size:20px;margin:0}
+.lh div{display:flex;gap:8px}
+.lh button{min-height:40px;font-size:15px}
+ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+li{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:10px 10px 10px 14px;border:2px solid var(--line);border-radius:12px;background:var(--card)}
+li .n{font-weight:800;font-size:22px;font-variant-numeric:tabular-nums;min-width:2ch}
+li .c{font-weight:700;overflow-wrap:anywhere}
+li .t{color:var(--mute);font-size:14px;white-space:nowrap}
+li button{min-height:44px;width:44px;padding:0;font-size:20px}
+.empty{color:var(--mute);text-align:center;padding:18px 0}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center;padding:14px;z-index:9}
+.modal[hidden]{display:none}
+.box{background:var(--card);color:var(--ink);border:2px solid var(--line);border-radius:16px;padding:18px;width:100%;max-width:520px;max-height:85vh;overflow:auto}
+.box h3{margin:0 0 8px;font-size:20px}
+.mBtns{display:flex;gap:10px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
+.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+.hist{display:grid;gap:8px;margin-top:8px}
+.hist button{justify-content:space-between;width:100%}
+textarea{width:100%;min-height:160px;font:14px/1.4 system-ui,sans-serif;border:2px solid var(--line);border-radius:10px;padding:10px;background:var(--bg);color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div><div class="lbl" id="listName">Lista</div><div class="count"><b id="count">0</b>bultos</div></div>
+    <button id="newBtn">Nueva lista</button>
+  </header>
+
+  <div class="cam" id="cam"><video id="video" playsinline muted autoplay></video><div class="aim"></div></div>
+
+  <div class="actions">
+    <button id="camBtn" class="primary">Abrir cámara</button>
+    <label class="btn" for="photo" id="photoBtn">Sacar foto</label>
+    <input type="file" id="photo" accept="image/*" capture="environment" hidden>
+  </div>
+
+  <div class="result" id="result"><div class="big">Listo</div><div class="sub">Escaneá el primer bulto.</div></div>
+
+  <form id="manual" autocomplete="off">
+    <input type="text" id="code" placeholder="O escribí el código a mano">
+    <button>Agregar</button>
+  </form>
+  <p class="msg" id="msg"></p>
+
+  <div class="lh">
+    <h2>Escaneados</h2>
+    <div><button id="copyBtn">Copiar</button><button id="histBtn">Historial</button></div>
+  </div>
+  <ol id="items"></ol>
+  <p class="empty" id="empty">Todavía no hay bultos en esta lista.</p>
+</div>
+
+<div class="modal" id="modal" hidden><div class="box" id="box"></div></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hhmm = t => new Date(t).toLocaleTimeString('es-AR', {hour:'2-digit', minute:'2-digit'});
+const fecha = t => new Date(t).toLocaleDateString('es-AR', {weekday:'short', day:'2-digit', month:'2-digit'});
+const KEY = 'conteo-bultos-v1';
+
+const newList = () => ({start: Date.now(), items: []});
+let state = {current: newList(), history: []};
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.current) state = s; } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
+
+// --- sonido y vibración ---
+let ac = null;
+const initAudio = () => { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {} };
+const beep = (freq, ms, times = 1) => {
+  if (!ac) return;
+  for (let i = 0; i < times; i++) {
+    const o = ac.createOscillator(), g = ac.createGain(), t0 = ac.currentTime + i * (ms + 80) / 1000;
+    o.frequency.value = freq; o.type = 'square'; g.gain.value = 0.15;
+    o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + ms / 1000);
+  }
+};
+const vib = p => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} };
+
+// --- interpretar lo leído (las etiquetas con QR traen JSON con "id") ---
+const parse = raw => {
+  raw = String(raw).trim();
+  let key = raw, info = '';
+  try { const j = JSON.parse(raw); if (j && j.id) { key = String(j.id); info = 'Envío ' + j.id; } } catch (e) {}
+  return {key, raw, info: info || raw};
+};
+
+// --- registrar un bulto ---
+let lastKey = '', lastAt = 0;
+const showResult = (cls, big, sub) => {
+  const r = $('result'); r.className = 'result'; void r.offsetWidth;
+  r.className = 'result ' + cls;
+  r.innerHTML = '<div class="big">' + esc(big) + '</div><div class="sub">' + esc(sub) + '</div>';
+};
+const register = raw => {
+  if (!String(raw).trim()) return;
+  const p = parse(raw), now = Date.now();
+  if (p.key === lastKey && now - lastAt < 3000) { lastAt = now; return; } // misma etiqueta todavía delante de la cámara
+  lastKey = p.key; lastAt = now;
+  const items = state.current.items;
+  const idx = items.findIndex(i => i.key === p.key);
+  if (idx >= 0) {
+    showResult('bad', 'YA ESTÁ', 'Es el bulto ' + (idx + 1) + ', contado a las ' + hhmm(items[idx].t) + ' · ' + p.info);
+    beep(220, 220, 3); vib([300, 100, 300, 100, 300]);
+  } else {
+    items.push({key: p.key, raw: p.raw, info: p.info, t: now});
+    save(); render();
+    showResult('ok', 'NUEVO · Bulto ' + items.length, p.info);
+    beep(1200, 120); vib(120);
+  }
+};
+
+// --- lista ---
+const render = () => {
+  const c = state.current, items = c.items;
+  $('count').textContent = items.length;
+  $('listName').textContent = 'Lista del ' + fecha(c.start) + ' · desde las ' + hhmm(c.start);
+  $('empty').style.display = items.length ? 'none' : '';
+  $('items').innerHTML = items.map((it, i) => ({it, i})).reverse().map(({it, i}) =>
+    '<li><span class="n">' + (i + 1) + '</span><div><div class="c">' + esc(it.info) + '</div><div class="t">' + hhmm(it.t) + '</div></div>' +
+    '<button aria-label="Quitar bulto ' + (i + 1) + '" data-del="' + i + '">×</button></li>').join('');
+};
+
+// --- ventanas ---
+const modal = (html, buttons) => {
+  $('box').innerHTML = html + '<div class="mBtns">' + buttons.map((b, i) =>
+    '<button data-b="' + i + '" class="' + (b.cls || '') + '">' + esc(b.label) + '</button>').join('') + '</div>';
+  $('box').querySelectorAll('[data-b]').forEach(el => el.onclick = () => { const b = buttons[+el.dataset.b]; closeModal(); b.fn && b.fn(); });
+  $('modal').hidden = false;
+};
+const closeModal = () => { $('modal').hidden = true; };
+$('modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+
+const listText = l => 'Lista del ' + fecha(l.start) + ' — ' + l.items.length + ' bultos\n' +
+  l.items.map((it, i) => (i + 1) + '. ' + it.info + ' (' + hhmm(it.t) + ')').join('\n');
+const copy = text => {
+  const fallback = () => modal('<h3>Copiá el texto</h3><textarea readonly>' + esc(text) + '</textarea>', [{label: 'Cerrar'}]);
+  try { navigator.clipboard.writeText(text).then(() => { $('msg').textContent = 'Lista copiada.'; }, fallback); } catch (e) { fallback(); }
+};
+
+$('items').onclick = e => {
+  const b = e.target.closest('[data-del]'); if (!b) return;
+  const i = +b.dataset.del, it = state.current.items[i];
+  modal('<h3>¿Quitar el bulto ' + (i + 1) + '?</h3><p>' + esc(it.info) + '</p>', [
+    {label: 'Cancelar'},
+    {label: 'Quitar', cls: 'danger', fn: () => { state.current.items.splice(i, 1); if (lastKey === it.key) lastKey = ''; save(); render(); }}
+  ]);
+};
+
+$('newBtn').onclick = () => {
+  const n = state.current.items.length;
+  modal('<h3>¿Empezar una lista nueva?</h3><p>La actual (' + n + ' bultos) queda guardada en el Historial.</p>', [
+    {label: 'Cancelar'},
+    {label: 'Nueva lista', cls: 'primary', fn: () => {
+      if (n) state.history.unshift(state.current);
+      state.history = state.history.slice(0, 60);
+      state.current = newList(); lastKey = ''; save(); render();
+      showResult('', 'Lista nueva', 'Escaneá el primer bulto.');
+    }}
+  ]);
+};
+
+$('copyBtn').onclick = () => copy(listText(state.current));
+
+const openHist = () => {
+  if (!state.history.length) return modal('<h3>Historial</h3><p>Todavía no hay listas anteriores.</p>', [{label: 'Cerrar'}]);
+  modal('<h3>Historial</h3><div class="hist">' + state.history.map((l, i) =>
+    '<button data-h="' + i + '"><span>' + esc(fecha(l.start)) + ' · ' + hhmm(l.start) + '</span><span>' + l.items.length + ' bultos</span></button>').join('') + '</div>', [{label: 'Cerrar'}]);
+  $('box').querySelectorAll('[data-h]').forEach(el => el.onclick = () => {
+    const l = state.history[+el.dataset.h];
+    modal('<h3>' + esc(fecha(l.start)) + ' — ' + l.items.length + ' bultos</h3><textarea readonly>' + esc(listText(l)) + '</textarea>', [
+      {label: 'Volver', fn: openHist}, {label: 'Copiar', cls: 'primary', fn: () => copy(listText(l))}
+    ]);
+  });
+};
+$('histBtn').onclick = openHist;
+
+$('manual').onsubmit = e => { e.preventDefault(); initAudio(); lastKey = ''; register($('code').value); $('code').value = ''; };
+
+// --- lectores: BarcodeDetector nativo (Chrome Android) o ZXing como respaldo ---
+let detector = null, zx = null;
+const loadZXing = () => new Promise((ok, fail) => {
+  if (window.ZXing) return ok();
+  const s = document.createElement('script');
+  s.src = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+  s.onload = ok; s.onerror = fail; document.head.appendChild(s);
+});
+const getReader = async () => {
+  if ('BarcodeDetector' in window) {
+    try { const f = await BarcodeDetector.getSupportedFormats(); if (f.length) { detector = detector || new BarcodeDetector({formats: f}); return 'native'; } } catch (e) {}
+  }
+  await loadZXing(); zx = zx || new ZXing.BrowserMultiFormatReader(); return 'zxing';
+};
+
+// cámara en vivo
+let stream = null, timer = null;
+const stopCam = () => {
+  clearInterval(timer); timer = null;
+  if (zx) try { zx.reset(); } catch (e) {}
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; $('cam').classList.remove('on'); $('camBtn').textContent = 'Abrir cámara';
+};
+$('camBtn').onclick = async () => {
+  initAudio();
+  if ($('cam').classList.contains('on')) return stopCam();
+  $('msg').textContent = 'Abriendo cámara…';
+  try {
+    const kind = await getReader();
+    const v = $('video');
+    $('cam').classList.add('on'); $('camBtn').textContent = 'Cerrar cámara';
+    if (kind === 'native') {
+      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1280}}});
+      v.srcObject = stream; await v.play();
+      timer = setInterval(async () => {
+        if (v.readyState < 2) return;
+        try { const r = await detector.detect(v); if (r.length) register(r[0].rawValue); } catch (e) {}
+      }, 250);
+    } else {
+      await zx.decodeFromConstraints({video: {facingMode: 'environment'}}, v, res => { if (res) register(res.getText()); });
+    }
+    $('msg').textContent = 'Apuntá al código dentro del recuadro.';
+  } catch (e) {
+    stopCam();
+    $('msg').textContent = 'No se pudo abrir la cámara en vivo acá. Usá “Sacar foto” o escribí el código.';
+  }
+};
+
+// foto
+$('photoBtn').onclick = initAudio;
+$('photo').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  $('msg').textContent = 'Leyendo foto…';
+  try {
+    const kind = await getReader();
+    const bmp = await createImageBitmap(f);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas'); cv.width = bmp.width * k; cv.height = bmp.height * k;
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    let text = '';
+    if (kind === 'native') { const r = await detector.detect(cv); if (r.length) text = r[0].rawValue; }
+    else {
+      const img = new Image(); img.src = cv.toDataURL('image/jpeg', .9); await img.decode();
+      try { text = (await zx.decodeFromImageElement(img)).getText(); } catch (err) {}
+    }
+    if (text) { lastKey = ''; register(text); $('msg').textContent = ''; }
+    else { $('msg').textContent = 'No encontré un código en la foto. Probá más cerca y con luz.'; beep(300, 150); }
+  } catch (err) { $('msg').textContent = 'No pude leer la foto.'; }
+};
+
+render();
+}
+</script>
+</body>
+</html>
