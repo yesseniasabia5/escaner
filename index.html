@@ -28,7 +28,10 @@ button:focus-visible,.btn:focus-visible,input:focus-visible{outline:3px solid va
 .cam{position:relative;margin-top:12px;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:4/3;display:none}
 .cam.on{display:block}
 .cam video{width:100%;height:100%;object-fit:cover;display:block}
-.aim{position:absolute;left:8%;right:8%;top:30%;bottom:30%;border:3px solid var(--acc);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35)}
+.aim{position:absolute;left:8%;right:8%;top:30%;bottom:30%;border:3px solid var(--acc);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35);overflow:hidden}
+.aim::after{content:'';position:absolute;left:4%;right:4%;top:8%;height:3px;border-radius:2px;background:#ff3b30;box-shadow:0 0 10px 2px rgba(255,59,48,.8);animation:scan 1.6s ease-in-out infinite alternate}
+@keyframes scan{to{top:88%}}
+@media(prefers-reduced-motion:reduce){.aim::after{animation-duration:4s}}
 .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
 .actions[hidden]{display:none}
 .tools button{min-height:40px;font-size:15px}
@@ -288,7 +291,7 @@ const getOCR = () => ocrLoading || (ocrLoading = (async () => {
     corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
     langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int'
   });
-  await w.setParameters({tessedit_char_whitelist: '0123456789 :ID#'});
+  await w.setParameters({tessedit_char_whitelist: '0123456789 :ID#', tessedit_pageseg_mode: '6'});
   ocrWorker = w; return w;
 })().catch(e => { ocrLoading = null; throw e; }));
 // elige el número de envío: 11 dígitos (los de Mercado Libre empiezan con 4); si aparece dos veces en la etiqueta, mejor
@@ -387,11 +390,12 @@ $('camBtn').onclick = async () => {
       try {
         const text = await decodeCanvas(crop(v, v.videoWidth, v.videoHeight, frame));
         if (text) handleRead(text, 1500);
-        else if (!ocrBusy && Date.now() - lastOcr > 800) {
+        else if (!ocrBusy && Date.now() - lastOcr > 300) {
           // sin barras: probamos leer el número impreso (más lento, en segundo plano)
           ocrBusy = true; lastOcr = Date.now();
-          ocrCanvas(enhance(crop(v, v.videoWidth, v.videoHeight, ocrFrame, false, 1400)))
-            .then(n => { if (n && stream) handleRead(n, 6000); })
+          ocrCanvas(enhance(crop(v, v.videoWidth, v.videoHeight, ocrFrame, false, 1000)))
+            // un número de envío típico (11 dígitos que empiezan con 4) se cuenta con una sola lectura; otros piden dos
+            .then(n => { if (n && stream) { if (/^4\d{10}$/.test(n)) { pending = n; pendingAt = Date.now(); } handleRead(n, 6000); } })
             .catch(() => {})
             .finally(() => { ocrBusy = false; });
         }
