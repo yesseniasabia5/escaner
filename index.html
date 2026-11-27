@@ -131,7 +131,11 @@ const parse = raw => {
 
 // --- registrar un bulto ---
 let lastKey = '', lastAt = 0;
+let resetT = null;
 const showResult = (cls, big, sub) => {
+  clearTimeout(resetT);
+  // a los 4 segundos el cartel vuelve a neutro, listo para el siguiente
+  if (cls) resetT = setTimeout(() => showResult('', 'Listo', 'Siguiente bulto · van ' + state.current.items.length), 4000);
   const r = $('result'); r.className = 'result'; void r.offsetWidth;
   r.className = 'result ' + cls;
   r.innerHTML = '<div class="big">' + esc(big) + '</div><div class="sub">' + esc(sub) + '</div>';
@@ -187,7 +191,10 @@ $('items').onclick = e => {
   const i = +b.dataset.del, it = state.current.items[i];
   modal('<h3>¿Quitar el bulto ' + (i + 1) + '?</h3><p>' + esc(it.info) + '</p>', [
     {label: 'Cancelar'},
-    {label: 'Quitar', cls: 'danger', fn: () => { state.current.items.splice(i, 1); if (lastKey === it.key) lastKey = ''; save(); render(); }}
+    {label: 'Quitar', cls: 'danger', fn: () => {
+      state.current.items.splice(i, 1); if (lastKey === it.key) lastKey = ''; save(); render();
+      showResult('', 'Quitado', 'Saqué el bulto ' + (i + 1) + '. Ahora hay ' + state.current.items.length + ' bultos.');
+    }}
   ]);
 };
 
@@ -221,26 +228,59 @@ $('histBtn').onclick = openHist;
 
 $('manual').onsubmit = e => { e.preventDefault(); initAudio(); lastKey = ''; register($('code').value); $('code').value = ''; };
 
-// --- lectores: BarcodeDetector nativo (Chrome Android) o ZXing como respaldo ---
-let detector = null, zx = null;
+// --- lectores: se usan los dos, el nativo de Chrome y ZXing, solo con los formatos de etiquetas ---
+const WANT = ['code_128', 'qr_code', 'ean_13', 'ean_8', 'code_39', 'upc_a', 'data_matrix'];
+let detector = null, zxReader = null, zxHints = null;
 const loadZXing = () => new Promise((ok, fail) => {
   if (window.ZXing) return ok();
   const s = document.createElement('script');
   s.src = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
   s.onload = ok; s.onerror = fail; document.head.appendChild(s);
 });
-const getReader = async () => {
-  if ('BarcodeDetector' in window) {
-    try { const f = await BarcodeDetector.getSupportedFormats(); if (f.length) { detector = detector || new BarcodeDetector({formats: f}); return 'native'; } } catch (e) {}
+const setupReaders = async () => {
+  if (!detector && 'BarcodeDetector' in window) {
+    try {
+      const sup = await BarcodeDetector.getSupportedFormats();
+      const f = WANT.filter(x => sup.includes(x));
+      if (f.length) detector = new BarcodeDetector({formats: f});
+    } catch (e) {}
   }
-  await loadZXing(); zx = zx || new ZXing.BrowserMultiFormatReader(); return 'zxing';
+  if (!zxReader) {
+    try {
+      await loadZXing();
+      const B = ZXing.BarcodeFormat;
+      zxHints = new Map();
+      zxHints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [B.CODE_128, B.QR_CODE, B.EAN_13, B.EAN_8, B.CODE_39, B.UPC_A, B.DATA_MATRIX]);
+      zxHints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+      zxReader = new ZXing.MultiFormatReader(); zxReader.setHints(zxHints);
+    } catch (e) {}
+  }
+  if (!detector && !zxReader) throw new Error('sin lector');
+};
+const decodeCanvas = async cv => {
+  if (detector) { try { const r = await detector.detect(cv); if (r.length) return r[0].rawValue; } catch (e) {} }
+  if (zxReader) {
+    try {
+      const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)));
+      return zxReader.decode(bmp, zxHints).getText();
+    } catch (e) {}
+  }
+  return '';
+};
+// recorta la zona del recuadro (centro de la imagen) y la achica para leer más rápido
+const crop = (src, sw, sh, cv, full) => {
+  const x = full ? 0 : sw * 0.05, y = full ? 0 : sh * 0.22, w = full ? sw : sw * 0.9, h = full ? sh : sh * 0.56;
+  const k = Math.min(1, 1100 / w);
+  cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+  cv.getContext('2d', {willReadFrequently: true}).drawImage(src, x, y, w, h, 0, 0, cv.width, cv.height);
+  return cv;
 };
 
 // cámara en vivo
-let stream = null, timer = null;
+let stream = null, timer = null, busy = false, pending = '', pendingAt = 0;
+const frame = document.createElement('canvas');
 const stopCam = () => {
   clearInterval(timer); timer = null;
-  if (zx) try { zx.reset(); } catch (e) {}
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; $('cam').classList.remove('on'); $('camBtn').textContent = 'Abrir cámara';
 };
@@ -249,23 +289,35 @@ $('camBtn').onclick = async () => {
   if ($('cam').classList.contains('on')) return stopCam();
   $('msg').textContent = 'Abriendo cámara…';
   try {
-    const kind = await getReader();
+    await setupReaders();
     const v = $('video');
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1920}, height: {ideal: 1080}}});
+    // enfoque continuo + zoom 2x: así se puede tener el celular más lejos (donde sí enfoca) y el código se ve grande
+    const track = stream.getVideoTracks()[0];
+    try { await track.applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch (e) {}
+    try {
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (caps.zoom) await track.applyConstraints({advanced: [{zoom: Math.min(caps.zoom.max, 2)}]});
+    } catch (e) {}
+    v.srcObject = stream; await v.play();
     $('cam').classList.add('on'); $('camBtn').textContent = 'Cerrar cámara';
-    if (kind === 'native') {
-      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1280}}});
-      v.srcObject = stream; await v.play();
-      timer = setInterval(async () => {
-        if (v.readyState < 2) return;
-        try { const r = await detector.detect(v); if (r.length) register(r[0].rawValue); } catch (e) {}
-      }, 250);
-    } else {
-      await zx.decodeFromConstraints({video: {facingMode: 'environment'}}, v, res => { if (res) register(res.getText()); });
-    }
-    $('msg').textContent = 'Apuntá al código dentro del recuadro.';
+    timer = setInterval(async () => {
+      if (busy || v.readyState < 2 || !v.videoWidth) return;
+      busy = true;
+      try {
+        const text = await decodeCanvas(crop(v, v.videoWidth, v.videoHeight, frame));
+        if (text) {
+          // se cuenta solo si lee lo mismo dos veces seguidas (evita lecturas falsas)
+          const now = Date.now();
+          if (text === pending && now - pendingAt < 1500) { register(text); pending = ''; }
+          else { pending = text; pendingAt = now; }
+        }
+      } finally { busy = false; }
+    }, 150);
+    $('msg').textContent = 'Apuntá al código dentro del recuadro, a unos 15–20 cm.';
   } catch (e) {
     stopCam();
-    $('msg').textContent = 'No se pudo abrir la cámara en vivo acá. Usá “Sacar foto” o escribí el código.';
+    $('msg').textContent = 'No se pudo abrir la cámara en vivo. Usá “Sacar foto” o escribí el código.';
   }
 };
 
@@ -276,17 +328,11 @@ $('photo').onchange = async e => {
   if (!f) return;
   $('msg').textContent = 'Leyendo foto…';
   try {
-    const kind = await getReader();
+    await setupReaders();
     const bmp = await createImageBitmap(f);
-    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
-    const cv = document.createElement('canvas'); cv.width = bmp.width * k; cv.height = bmp.height * k;
-    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
-    let text = '';
-    if (kind === 'native') { const r = await detector.detect(cv); if (r.length) text = r[0].rawValue; }
-    else {
-      const img = new Image(); img.src = cv.toDataURL('image/jpeg', .9); await img.decode();
-      try { text = (await zx.decodeFromImageElement(img)).getText(); } catch (err) {}
-    }
+    const cv = document.createElement('canvas');
+    let text = await decodeCanvas(crop(bmp, bmp.width, bmp.height, cv, true));
+    if (!text) text = await decodeCanvas(crop(bmp, bmp.width, bmp.height, cv));
     if (text) { lastKey = ''; register(text); $('msg').textContent = ''; }
     else { $('msg').textContent = 'No encontré un código en la foto. Probá más cerca y con luz.'; beep(300, 150); }
   } catch (err) { $('msg').textContent = 'No pude leer la foto.'; }
