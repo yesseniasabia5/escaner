@@ -276,6 +276,49 @@ const decodeCanvas = async cv => {
   }
   return '';
 };
+// --- plan B: leer el NÚMERO impreso (OCR), como hace Google Lens, cuando las barras están gastadas ---
+const loadScript = src => new Promise((ok, fail) => {
+  const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = fail; document.head.appendChild(s);
+});
+let ocrWorker = null, ocrLoading = null;
+const getOCR = () => ocrLoading || (ocrLoading = (async () => {
+  if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+  const w = await Tesseract.createWorker('eng', 1, {
+    workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+    corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+    langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int'
+  });
+  await w.setParameters({tessedit_char_whitelist: '0123456789 :ID#'});
+  ocrWorker = w; return w;
+})().catch(e => { ocrLoading = null; throw e; }));
+// elige el número de envío: 11 dígitos (los de Mercado Libre empiezan con 4); si aparece dos veces en la etiqueta, mejor
+const pickNumber = text => {
+  const cands = [];
+  for (const line of text.split('\n')) {
+    (line.match(/\d{10,13}/g) || []).forEach(n => cands.push(n));
+    const joined = line.replace(/\s+/g, '');
+    (joined.match(/\d{10,13}/g) || []).forEach(n => cands.push(n));
+  }
+  if (!cands.length) return '';
+  const score = n => (n.length === 11 ? 4 : 0) + (n[0] === '4' ? 2 : 0) + cands.filter(c => c === n).length;
+  return cands.sort((a, b) => score(b) - score(a))[0];
+};
+const ocrText = async cv => { const w = await getOCR(); const {data} = await w.recognize(cv); return data.text || ''; };
+const ocrCanvas = async cv => {
+  const n = pickNumber(await ocrText(cv));
+  if (n) lastFmt = 'número impreso';
+  return n;
+};
+// pasa a gris y sube contraste: ayuda con etiquetas térmicas desteñidas
+const enhance = cv => {
+  const ctx = cv.getContext('2d', {willReadFrequently: true}), im = ctx.getImageData(0, 0, cv.width, cv.height), d = im.data;
+  let lo = 255, hi = 0;
+  for (let i = 0; i < d.length; i += 4) { const g = d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11; d[i] = g; if (g < lo) lo = g; if (g > hi) hi = g; }
+  const k = 255 / Math.max(1, hi - lo);
+  for (let i = 0; i < d.length; i += 4) { const g = (d[i] - lo) * k; d[i] = d[i + 1] = d[i + 2] = g; }
+  ctx.putImageData(im, 0, 0); return cv;
+};
+
 // recorta la zona del recuadro (centro de la imagen) y la achica para leer más rápido
 const crop = (src, sw, sh, cv, full, maxW = 1100) => {
   const x = full ? 0 : sw * 0.05, y = full ? 0 : sh * 0.22, w = full ? sw : sw * 0.9, h = full ? sh : sh * 0.56;
@@ -286,8 +329,14 @@ const crop = (src, sw, sh, cv, full, maxW = 1100) => {
 };
 
 // cámara en vivo
-let stream = null, timer = null, busy = false, pending = '', pendingAt = 0;
-const frame = document.createElement('canvas');
+let stream = null, timer = null, busy = false, pending = '', pendingAt = 0, ocrBusy = false, lastOcr = 0;
+const frame = document.createElement('canvas'), ocrFrame = document.createElement('canvas');
+// se cuenta solo si lee lo mismo dos veces seguidas (evita lecturas falsas)
+const handleRead = (text, win) => {
+  const now = Date.now();
+  if (text === pending && now - pendingAt < win) { register(text); pending = ''; $('msg').textContent = 'Leído: ' + text + ' [' + lastFmt + ']'; }
+  else { pending = text; pendingAt = now; }
+};
 const stopCam = () => {
   clearInterval(timer); timer = null;
   if (stream) stream.getTracks().forEach(t => t.stop());
@@ -323,6 +372,7 @@ $('camBtn').onclick = async () => {
   $('msg').textContent = 'Abriendo cámara…';
   try {
     await setupReaders();
+    getOCR().catch(() => {});
     const v = $('video');
     stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1920}, height: {ideal: 1080}}});
     // enfoque continuo + zoom 2x: así se puede tener el celular más lejos (donde sí enfoca) y el código se ve grande
@@ -336,16 +386,19 @@ $('camBtn').onclick = async () => {
       busy = true;
       try {
         const text = await decodeCanvas(crop(v, v.videoWidth, v.videoHeight, frame));
-        if (text) {
-          // se cuenta solo si lee lo mismo dos veces seguidas (evita lecturas falsas)
-          const now = Date.now();
-          if (text === pending && now - pendingAt < 1500) { register(text); pending = ''; $('msg').textContent = 'Leído: ' + text + ' [' + lastFmt + ']'; }
-          else { pending = text; pendingAt = now; }
+        if (text) handleRead(text, 1500);
+        else if (!ocrBusy && Date.now() - lastOcr > 800) {
+          // sin barras: probamos leer el número impreso (más lento, en segundo plano)
+          ocrBusy = true; lastOcr = Date.now();
+          ocrCanvas(enhance(crop(v, v.videoWidth, v.videoHeight, ocrFrame, false, 1400)))
+            .then(n => { if (n && stream) handleRead(n, 6000); })
+            .catch(() => {})
+            .finally(() => { ocrBusy = false; });
         }
       } finally { busy = false; }
     }, 150);
     const s = track.getSettings ? track.getSettings() : {};
-    $('msg').textContent = 'Apuntá al código dentro del recuadro, a unos 15–20 cm. (Lector: ' +
+    $('msg').textContent = 'Apuntá al código con su número dentro del recuadro. (Lector: ' +
       (detector ? 'Chrome' : 'ZXing') + ' · ' + (s.width || '?') + '×' + (s.height || '?') + ')';
   } catch (e) {
     stopCam();
@@ -368,6 +421,16 @@ $('photo').onchange = async e => {
     for (const [full, mw] of [[true, 1100], [true, 2200], [false, 1600], [false, 2600]]) {
       text = await decodeCanvas(crop(bmp, bmp.width, bmp.height, cv, full, mw));
       if (text) break;
+    }
+    if (!text) {
+      $('msg').textContent = 'Las barras no se leen; leyendo el número impreso…';
+      // dos pasadas (foto entera y centro) y se queda con el número que más coincide
+      try {
+        const t1 = await ocrText(enhance(crop(bmp, bmp.width, bmp.height, cv, true, 1800)));
+        const t2 = await ocrText(enhance(crop(bmp, bmp.width, bmp.height, cv, false, 1600)));
+        text = pickNumber(t1 + '\n' + t2);
+        if (text) lastFmt = 'número impreso';
+      } catch (err) {}
     }
     if (text) { lastKey = ''; register(text); $('msg').textContent = 'Leído: ' + text + ' [' + lastFmt + ']'; }
     else { $('msg').textContent = 'No encontré un código en la foto. Probá más cerca y con luz.'; beep(300, 150); }
