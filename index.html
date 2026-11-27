@@ -237,7 +237,8 @@ $('histBtn').onclick = openHist;
 $('manual').onsubmit = e => { e.preventDefault(); initAudio(); lastKey = ''; register($('code').value); $('code').value = ''; };
 
 // --- lectores: se usan los dos, el nativo de Chrome y ZXing, solo con los formatos de etiquetas ---
-const WANT = ['code_128', 'qr_code', 'ean_13', 'ean_8', 'code_39', 'upc_a', 'data_matrix'];
+const WANT = ['code_128', 'qr_code', 'ean_13', 'ean_8', 'code_39', 'code_93', 'codabar', 'itf', 'upc_a', 'upc_e', 'data_matrix', 'pdf417', 'aztec'];
+let lastFmt = '';
 let detector = null, zxReader = null, zxHints = null;
 const loadZXing = () => new Promise((ok, fail) => {
   if (window.ZXing) return ok();
@@ -258,7 +259,7 @@ const setupReaders = async () => {
       await loadZXing();
       const B = ZXing.BarcodeFormat;
       zxHints = new Map();
-      zxHints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [B.CODE_128, B.QR_CODE, B.EAN_13, B.EAN_8, B.CODE_39, B.UPC_A, B.DATA_MATRIX]);
+      zxHints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [B.CODE_128, B.QR_CODE, B.EAN_13, B.EAN_8, B.CODE_39, B.CODE_93, B.CODABAR, B.ITF, B.UPC_A, B.UPC_E, B.DATA_MATRIX, B.PDF_417, B.AZTEC]);
       zxHints.set(ZXing.DecodeHintType.TRY_HARDER, true);
       zxReader = new ZXing.MultiFormatReader(); zxReader.setHints(zxHints);
     } catch (e) {}
@@ -266,19 +267,19 @@ const setupReaders = async () => {
   if (!detector && !zxReader) throw new Error('sin lector');
 };
 const decodeCanvas = async cv => {
-  if (detector) { try { const r = await detector.detect(cv); if (r.length) return r[0].rawValue; } catch (e) {} }
+  if (detector) { try { const r = await detector.detect(cv); if (r.length) { lastFmt = r[0].format; return r[0].rawValue; } } catch (e) {} }
   if (zxReader) {
     try {
       const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)));
-      return zxReader.decode(bmp, zxHints).getText();
+      const res = zxReader.decode(bmp, zxHints); lastFmt = 'zx-' + res.getBarcodeFormat(); return res.getText();
     } catch (e) {}
   }
   return '';
 };
 // recorta la zona del recuadro (centro de la imagen) y la achica para leer más rápido
-const crop = (src, sw, sh, cv, full) => {
+const crop = (src, sw, sh, cv, full, maxW = 1100) => {
   const x = full ? 0 : sw * 0.05, y = full ? 0 : sh * 0.22, w = full ? sw : sw * 0.9, h = full ? sh : sh * 0.56;
-  const k = Math.min(1, 1100 / w);
+  const k = Math.min(1, maxW / w);
   cv.width = Math.round(w * k); cv.height = Math.round(h * k);
   cv.getContext('2d', {willReadFrequently: true}).drawImage(src, x, y, w, h, 0, 0, cv.width, cv.height);
   return cv;
@@ -338,7 +339,7 @@ $('camBtn').onclick = async () => {
         if (text) {
           // se cuenta solo si lee lo mismo dos veces seguidas (evita lecturas falsas)
           const now = Date.now();
-          if (text === pending && now - pendingAt < 1500) { register(text); pending = ''; }
+          if (text === pending && now - pendingAt < 1500) { register(text); pending = ''; $('msg').textContent = 'Leído: ' + text + ' [' + lastFmt + ']'; }
           else { pending = text; pendingAt = now; }
         }
       } finally { busy = false; }
@@ -362,9 +363,13 @@ $('photo').onchange = async e => {
     await setupReaders();
     const bmp = await createImageBitmap(f);
     const cv = document.createElement('canvas');
-    let text = await decodeCanvas(crop(bmp, bmp.width, bmp.height, cv, true));
-    if (!text) text = await decodeCanvas(crop(bmp, bmp.width, bmp.height, cv));
-    if (text) { lastKey = ''; register(text); $('msg').textContent = ''; }
+    // prueba varias escalas: la foto entera, más grande, y el centro
+    let text = '';
+    for (const [full, mw] of [[true, 1100], [true, 2200], [false, 1600], [false, 2600]]) {
+      text = await decodeCanvas(crop(bmp, bmp.width, bmp.height, cv, full, mw));
+      if (text) break;
+    }
+    if (text) { lastKey = ''; register(text); $('msg').textContent = 'Leído: ' + text + ' [' + lastFmt + ']'; }
     else { $('msg').textContent = 'No encontré un código en la foto. Probá más cerca y con luz.'; beep(300, 150); }
   } catch (err) { $('msg').textContent = 'No pude leer la foto.'; }
 };
