@@ -30,6 +30,9 @@ button:focus-visible,.btn:focus-visible,input:focus-visible{outline:3px solid va
 .cam video{width:100%;height:100%;object-fit:cover;display:block}
 .aim{position:absolute;left:8%;right:8%;top:30%;bottom:30%;border:3px solid var(--acc);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35)}
 .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.actions[hidden]{display:none}
+.tools button{min-height:40px;font-size:15px}
+.tools button.on{background:var(--acc);border-color:#111;color:#111}
 .result{margin-top:12px;border-radius:14px;padding:18px 16px;border:2px solid var(--line);background:var(--card);min-height:96px}
 .result .big{font-size:clamp(30px,9vw,40px);font-weight:800;line-height:1.05}
 .result .sub{font-size:16px;margin-top:4px;overflow-wrap:anywhere}
@@ -70,6 +73,11 @@ textarea{width:100%;min-height:160px;font:14px/1.4 system-ui,sans-serif;border:2
   </header>
 
   <div class="cam" id="cam"><video id="video" playsinline muted autoplay></video><div class="aim"></div></div>
+
+  <div class="actions tools" id="tools" hidden>
+    <button id="torchBtn">Linterna: no</button>
+    <button id="zoomBtn">Zoom: 2x</button>
+  </div>
 
   <div class="actions">
     <button id="camBtn" class="primary">Abrir cámara</button>
@@ -283,6 +291,30 @@ const stopCam = () => {
   clearInterval(timer); timer = null;
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; $('cam').classList.remove('on'); $('camBtn').textContent = 'Abrir cámara';
+  $('tools').hidden = true; torchOn = false;
+};
+// linterna y zoom: ayudan a que la cámara enfoque las etiquetas térmicas gastadas
+let torchOn = false, zoomLevel = 2;
+const curTrack = () => stream && stream.getVideoTracks()[0];
+const setZoom = async z => {
+  const t = curTrack(); if (!t) return;
+  try {
+    const caps = t.getCapabilities ? t.getCapabilities() : {};
+    if (!caps.zoom) { $('zoomBtn').textContent = 'Zoom: no disponible'; return; }
+    zoomLevel = Math.max(caps.zoom.min, Math.min(caps.zoom.max, z));
+    await t.applyConstraints({advanced: [{zoom: zoomLevel}]});
+    $('zoomBtn').textContent = 'Zoom: ' + Math.round(zoomLevel * 10) / 10 + 'x';
+  } catch (e) {}
+};
+$('zoomBtn').onclick = () => setZoom(zoomLevel >= 3 ? 1 : zoomLevel + 1);
+$('torchBtn').onclick = async () => {
+  const t = curTrack(); if (!t) return;
+  try {
+    await t.applyConstraints({advanced: [{torch: !torchOn}]});
+    torchOn = !torchOn;
+    $('torchBtn').textContent = 'Linterna: ' + (torchOn ? 'sí' : 'no');
+    $('torchBtn').classList.toggle('on', torchOn);
+  } catch (e) { $('torchBtn').textContent = 'Linterna: no disponible'; }
 };
 $('camBtn').onclick = async () => {
   initAudio();
@@ -295,12 +327,9 @@ $('camBtn').onclick = async () => {
     // enfoque continuo + zoom 2x: así se puede tener el celular más lejos (donde sí enfoca) y el código se ve grande
     const track = stream.getVideoTracks()[0];
     try { await track.applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch (e) {}
-    try {
-      const caps = track.getCapabilities ? track.getCapabilities() : {};
-      if (caps.zoom) await track.applyConstraints({advanced: [{zoom: Math.min(caps.zoom.max, 2)}]});
-    } catch (e) {}
+    await setZoom(zoomLevel);
     v.srcObject = stream; await v.play();
-    $('cam').classList.add('on'); $('camBtn').textContent = 'Cerrar cámara';
+    $('cam').classList.add('on'); $('camBtn').textContent = 'Cerrar cámara'; $('tools').hidden = false;
     timer = setInterval(async () => {
       if (busy || v.readyState < 2 || !v.videoWidth) return;
       busy = true;
@@ -314,7 +343,9 @@ $('camBtn').onclick = async () => {
         }
       } finally { busy = false; }
     }, 150);
-    $('msg').textContent = 'Apuntá al código dentro del recuadro, a unos 15–20 cm.';
+    const s = track.getSettings ? track.getSettings() : {};
+    $('msg').textContent = 'Apuntá al código dentro del recuadro, a unos 15–20 cm. (Lector: ' +
+      (detector ? 'Chrome' : 'ZXing') + ' · ' + (s.width || '?') + '×' + (s.height || '?') + ')';
   } catch (e) {
     stopCam();
     $('msg').textContent = 'No se pudo abrir la cámara en vivo. Usá “Sacar foto” o escribí el código.';
